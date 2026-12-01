@@ -41,6 +41,17 @@ export default class AgencyApplication extends Parse.Object {
       MESSAGE: 'message',
       DOCS_FILES: 'docsFiles',
       UID: 'uid',
+      ADMIN: 'admin',
+      ADMIN_ID: 'adminId',
+      LOGO: 'logo',
+      COMPANY_NAME: 'companyName',
+      COMPANY_REGISTRATION_NUMBER: 'companyRegistrationNumber',
+      COMPANY_TAX_ID: 'companyTaxId',
+      COMPANY_ADDRESS: 'companyAddress',
+      COMPANY_CITY: 'companyCity',
+      COMPANY_POSTAL_CODE: 'companyPostalCode',
+      COMPANY_COUNTRY: 'companyCountry',
+      PAYOUT_METHOD_ID: 'payoutMethodId',
     };
   }
 

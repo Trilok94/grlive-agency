@@ -48,6 +48,8 @@ export default class Agent extends Parse.Object {
     COMPANY_WEBSITE: 'companyWebsite',
     STATUS: 'status', // 'pending', 'accepted', 'rejected', 'activated', 'completed',
     AGENCY_APPLICATION_ID: 'agencyApplicationId',
+    ADMIN: 'admin',
+    ADMIN_ID: 'adminId',
   };
 
   // Getters

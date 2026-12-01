@@ -10,32 +10,58 @@ import {
   FaFileAlt, 
   FaInfoCircle,
   FaUser,
-  FaCalendarAlt,
   FaGlobe,
   FaMapMarkerAlt,
   FaIdCard,
-  FaChevronDown
+  FaChevronDown,
+  FaUniversity,
+  FaImage,
+  FaUserShield
 } from 'react-icons/fa';
 import { toast } from 'react-toastify';
 import Parse from 'parse';
 import { useTranslation } from 'react-i18next';
 import { agencyService } from '../../services/agencyService';
 import { authService } from '../../services/ParseService';
+import PayoutMethod from '../../models/PayoutMethod';
 import { countries } from '../../utils/helpers';
 
 const RegisterAgencyForm = ({ onSuccessfulSubmission }) => {
   const { t } = useTranslation();
+  const [step, setStep] = useState(1);
+  const [admins, setAdmins] = useState([]);
+  const [loadingAdmins, setLoadingAdmins] = useState(true);
+
   const [formData, setFormData] = useState({
+    adminId: '',
     agencyName: '',
-    description: '',
     contactEmail: '',
     firstName: '',
     lastName: '',
-    dateOfBirth: '',
     country: '',
     address: '',
-    identityDocuments: []
+    identityDocuments: [],
+    // Company details
+    companyName: '',
+    companyRegistrationNumber: '',
+    companyTaxId: '',
+    companyAddress: '',
+    companyCity: '',
+    companyPostalCode: '',
+    companyCountry: '',
+    // Banking details
+    bankAccountName: '',
+    bankAccountSurname: '',
+    bankingEmail: '',
+    bankingCountry: '',
+    bankingCity: '',
+    bankName: '',
+    accountId: '',
+    phoneNumber: '',
   });
+
+  const [logoFile, setLogoFile] = useState(null);
+  const [logoPreview, setLogoPreview] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submissionStatus, setSubmissionStatus] = useState('idle'); // idle, submitting, submitted
   const [documentPreviews, setDocumentPreviews] = useState([]);
@@ -44,12 +70,29 @@ const RegisterAgencyForm = ({ onSuccessfulSubmission }) => {
   useEffect(() => {
     const currentUser = authService.getCurrentUser();
     if (currentUser) {
+      const userEmail = currentUser.get('email') || '';
       setFormData(prev => ({
         ...prev,
-        contactEmail: currentUser.get('email') || ''
+        contactEmail: userEmail,
+        bankingEmail: userEmail,
       }));
     }
-  }, []);
+
+    const loadAdmins = async () => {
+      setLoadingAdmins(true);
+      try {
+        const list = await agencyService.getAdmins();
+        setAdmins(list);
+      } catch (error) {
+        console.error('Failed to load admins:', error);
+        toast.error(t('agency.register.errors.loadAdmins', 'Failed to load admin list'));
+      } finally {
+        setLoadingAdmins(false);
+      }
+    };
+
+    loadAdmins();
+  }, [t]);
 
   const handleInputChange = (e) => {
     const { name, value } = e.target;
@@ -59,12 +102,34 @@ const RegisterAgencyForm = ({ onSuccessfulSubmission }) => {
     }));
   };
 
+  const handleLogoChange = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const maxSize = 1 * 1024 * 1024;
+    if (file.size > maxSize) {
+      toast.error(t('settings.logoTooLarge') || 'Logo file is too large. Maximum size is 1MB.');
+      e.target.value = null;
+      return;
+    }
+
+    const validTypes = ['image/jpeg', 'image/png', 'image/gif', 'image/svg+xml'];
+    if (!validTypes.includes(file.type)) {
+      toast.error(t('settings.invalidLogoFormat') || 'Invalid logo format. Please use JPG, PNG, GIF or SVG.');
+      e.target.value = null;
+      return;
+    }
+
+    setLogoFile(file);
+    const reader = new FileReader();
+    reader.onloadend = () => setLogoPreview(reader.result);
+    reader.readAsDataURL(file);
+  };
+
   const handleFileChange = (e) => {
     const file = e.target.files[0];
-    
     if (!file) return;
     
-    // Validate file type and size
     const validTypes = ['image/jpeg', 'image/png', 'application/pdf'];
     const maxSize = 5 * 1024 * 1024; // 5MB
     
@@ -80,33 +145,23 @@ const RegisterAgencyForm = ({ onSuccessfulSubmission }) => {
     
     setDocumentError('');
     
-    // Create preview URL
     const preview = {
-      id: Date.now(), // Add unique ID for each file
+      id: Date.now(),
       file,
       preview: URL.createObjectURL(file),
       type: file.type
     };
     
-    // Add to existing documents array
     setFormData(prev => ({
       ...prev,
       identityDocuments: [...prev.identityDocuments, file]
     }));
-    
-    // Add to previews array
     setDocumentPreviews(prev => [...prev, preview]);
   };
 
   const removeDocument = (id) => {
-    // Remove from previews
-    const updatedPreviews = documentPreviews.filter(preview => preview.id !== id);
-    setDocumentPreviews(updatedPreviews);
-    
-    // Find index of the file to remove
     const indexToRemove = documentPreviews.findIndex(preview => preview.id === id);
-    
-    // Remove from form data
+    setDocumentPreviews(prev => prev.filter(preview => preview.id !== id));
     if (indexToRemove !== -1) {
       setFormData(prev => ({
         ...prev,
@@ -115,79 +170,175 @@ const RegisterAgencyForm = ({ onSuccessfulSubmission }) => {
     }
   };
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setIsSubmitting(true);
-    setSubmissionStatus('submitting');
-
-    // Validate document upload
+  const validateStep1 = () => {
+    if (!formData.adminId) {
+      toast.error(t('agency.register.errors.selectAdmin', 'Please select an admin'));
+      return false;
+    }
+    if (!formData.agencyName || !formData.firstName || !formData.lastName || !formData.country || !formData.address || !formData.contactEmail) {
+      toast.error(t('agency.register.errors.missingFields', 'Please fill in all required fields'));
+      return false;
+    }
     if (formData.identityDocuments.length === 0) {
       setDocumentError(t('agency.register.errors.documentUpload'));
-      setIsSubmitting(false);
+      toast.error(t('agency.register.errors.documentUpload'));
+      return false;
+    }
+    return true;
+  };
+
+  const validateStep2 = () => {
+    if (!logoFile) {
+      toast.error(t('settings.pleaseUploadLogo'));
+      return false;
+    }
+    if (!formData.companyName) {
+      toast.error(t('settings.pleaseEnterCompanyName'));
+      return false;
+    }
+    if (!formData.companyRegistrationNumber) {
+      toast.error(t('settings.pleaseEnterCompanyRegistrationNumber'));
+      return false;
+    }
+    if (!formData.companyTaxId) {
+      toast.error(t('settings.pleaseEnterCompanyTaxId'));
+      return false;
+    }
+    if (!formData.companyAddress) {
+      toast.error(t('settings.pleaseEnterCompanyAddress'));
+      return false;
+    }
+    if (!formData.companyCity) {
+      toast.error(t('settings.pleaseEnterCompanyCity'));
+      return false;
+    }
+    if (!formData.companyPostalCode) {
+      toast.error(t('settings.pleaseEnterCompanyPostalCode'));
+      return false;
+    }
+    if (!formData.companyCountry) {
+      toast.error(t('settings.pleaseSelectCompanyCountry'));
+      return false;
+    }
+    return true;
+  };
+
+  const validateStep3 = () => {
+    if (!formData.bankAccountName) {
+      toast.error(t('settings.pleaseEnterBankAccountName'));
+      return false;
+    }
+    if (!formData.bankAccountSurname) {
+      toast.error(t('settings.pleaseEnterBankAccountSurname'));
+      return false;
+    }
+    if (!formData.bankingEmail) {
+      toast.error(t('settings.pleaseEnterBankingEmail'));
+      return false;
+    }
+    if (!formData.bankingCountry) {
+      toast.error(t('settings.pleaseSelectBankingCountry'));
+      return false;
+    }
+    if (!formData.bankingCity) {
+      toast.error(t('settings.pleaseEnterBankingCity'));
+      return false;
+    }
+    if (!formData.accountId) {
+      toast.error(t('settings.pleaseEnterAccountId'));
+      return false;
+    }
+    if (!formData.bankName) {
+      toast.error(t('settings.pleaseEnterBankName'));
+      return false;
+    }
+    if (!formData.phoneNumber) {
+      toast.error(t('settings.pleaseEnterPhoneNumber'));
+      return false;
+    }
+    return true;
+  };
+
+  const handleNextStep = () => {
+    if (step === 1 && validateStep1()) {
+      setStep(2);
+    } else if (step === 2 && validateStep2()) {
+      setStep(3);
+    }
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (!validateStep1() || !validateStep2() || !validateStep3()) {
       return;
     }
 
+    setIsSubmitting(true);
+    setSubmissionStatus('submitting');
+
     try {
-      // Get current user and ensure it's a proper Parse.User instance
       let currentUser = authService.getCurrentUser();
       if (!currentUser) {
         throw new Error(t('agency.register.errors.notLoggedIn'));
       }
       
-      // Make sure we have a proper Parse.User instance
       if (!(currentUser instanceof Parse.User)) {
-        console.warn('User is not a Parse.User instance, fetching proper user instance');
-        try {
-          // Get the user ID and fetch a proper User instance
-          const userId = currentUser.id || currentUser.objectId;
-          if (!userId) throw new Error('No user ID available');
-          
-          const userQuery = new Parse.Query(Parse.User);
-          currentUser = await userQuery.get(userId);
-          
-          if (!(currentUser instanceof Parse.User)) {
-            throw new Error('Failed to get a proper Parse.User instance');
-          }
-        } catch (userError) {
-          console.error('Error getting proper user instance:', userError);
-          throw new Error(t('agency.register.errors.userInstanceError'));
-        }
+        const userId = currentUser.id || currentUser.objectId;
+        if (!userId) throw new Error('No user ID available');
+        const userQuery = new Parse.Query(Parse.User);
+        currentUser = await userQuery.get(userId);
       }
 
-      // Convert all files to Parse.File objects with correct extensions
       const parseFiles = await Promise.all(formData.identityDocuments.map(async (file, index) => {
-        // Determine the correct file extension based on file type
         const fileType = file.type;
         let fileExtension = '.jpg';
-        
-        if (fileType === 'application/pdf') {
-          fileExtension = '.pdf';
-        } else if (fileType === 'image/png') {
-          fileExtension = '.png';
-        }
-        
-        // Create Parse.File with correct extension
+        if (fileType === 'application/pdf') fileExtension = '.pdf';
+        else if (fileType === 'image/png') fileExtension = '.png';
+
         const parseFile = new Parse.File(`identity_document_${index}${fileExtension}`, file);
         await parseFile.save();
         return parseFile;
       }));
-      
-      // Convert dateOfBirth string to Date object
-      const dateOfBirthObj = formData.dateOfBirth ? new Date(formData.dateOfBirth) : null;
 
-      // Submit agency registration
+      let logoParseFile = null;
+      if (logoFile) {
+        const logoName = `agency_logo_${Date.now()}_${logoFile.name}`;
+        logoParseFile = new Parse.File(logoName, logoFile);
+        await logoParseFile.save();
+      }
+
+      const paymentMethodData = {
+        type: PayoutMethod.paymentMethods.VALLET,
+        accountName: formData.bankAccountName,
+        accountSurname: formData.bankAccountSurname,
+        email: formData.bankingEmail,
+        country: formData.bankingCountry,
+        city: formData.bankingCity,
+        accountId: formData.accountId,
+        bankName: formData.bankName,
+        phoneNumber: formData.phoneNumber,
+      };
+
       const result = await agencyService.submitAgencyRegistration({
         user: currentUser,
+        adminId: formData.adminId,
         agencyName: formData.agencyName,
-        agencyDescription: formData.description,
         contactEmail: formData.contactEmail,
         firstName: formData.firstName,
         lastName: formData.lastName,
-        dateOfBirth: dateOfBirthObj,
         country: formData.country,
         address: formData.address,
-        paymentMethod: 'bank_transfer', // Default to bank transfer
-        docsFiles: parseFiles // Save all files in the docsFiles array
+        paymentMethod: 'bank_transfer',
+        docsFiles: parseFiles,
+        logo: logoParseFile,
+        companyName: formData.companyName,
+        companyRegistrationNumber: formData.companyRegistrationNumber,
+        companyTaxId: formData.companyTaxId,
+        companyAddress: formData.companyAddress,
+        companyCity: formData.companyCity,
+        companyPostalCode: formData.companyPostalCode,
+        companyCountry: formData.companyCountry,
+        paymentMethodData,
       });
 
       setSubmissionStatus('submitted');
@@ -197,12 +348,12 @@ const RegisterAgencyForm = ({ onSuccessfulSubmission }) => {
     } catch (error) {
       console.error('Error submitting agency registration:', error);
       toast.error(t('agency.register.errors.submission') || 'Error submitting registration');
+      setSubmissionStatus('idle');
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  // Render submission review screen
   if (submissionStatus === 'submitted') {
     return (
       <Container>
@@ -227,172 +378,447 @@ const RegisterAgencyForm = ({ onSuccessfulSubmission }) => {
     );
   }
 
-  // Render submission form
   return (
     <Container>
       <h1>{t('agency.register.title')}</h1>
+
+      <StepIndicator>
+        <StepBadge $active={step === 1} $completed={step > 1} onClick={() => setStep(1)}>
+          1. {t('agency.register.steps.basicInfo', 'Agency & ID')}
+        </StepBadge>
+        <StepBadge $active={step === 2} $completed={step > 2} onClick={() => step > 2 && setStep(2)}>
+          2. {t('settings.companyInfo', 'Company Info')}
+        </StepBadge>
+        <StepBadge $active={step === 3} $completed={false}>
+          3. {t('settings.bankingInfo', 'Banking Info')}
+        </StepBadge>
+      </StepIndicator>
       
       <Form onSubmit={handleSubmit}>
-        <FormGroup>
-          <Label htmlFor="agencyName"><FaBuilding /> {t('agency.register.formFields.agencyName')} *</Label>
-          <Input
-            type="text"
-            id="agencyName"
-            name="agencyName"
-            value={formData.agencyName}
-            onChange={handleInputChange}
-            required
-            placeholder={t('agency.register.formFields.agencyNamePlaceholder') || 'Enter your agency name'}
-          />
-        </FormGroup>
+        {step === 1 && (
+          <>
+            <FormGroup>
+              <Label htmlFor="adminId"><FaUserShield /> {t('agency.register.formFields.selectAdmin', 'Select Admin')} *</Label>
+              <SelectWrapper>
+                <CountrySelect
+                  id="adminId"
+                  name="adminId"
+                  value={formData.adminId}
+                  onChange={handleInputChange}
+                  required
+                  disabled={loadingAdmins}
+                >
+                  <option value="">
+                    {loadingAdmins
+                      ? t('common.loading', 'Loading...')
+                      : t('agency.register.formFields.selectAdminPlaceholder', 'Select an admin to register under')}
+                  </option>
+                  {admins.map(admin => (
+                    <option key={admin.id} value={admin.id}>
+                      {admin.name}{admin.username ? ` (@${admin.username})` : ''}
+                    </option>
+                  ))}
+                </CountrySelect>
+                <SelectIcon>
+                  <FaChevronDown />
+                </SelectIcon>
+              </SelectWrapper>
+            </FormGroup>
 
-        <FormGroup>
-          <Label htmlFor="description"><FaFileAlt /> {t('agency.register.formFields.description')} *</Label>
-          <TextArea
-            id="description"
-            name="description"
-            value={formData.description}
-            onChange={handleInputChange}
-            required
-            placeholder={t('agency.register.formFields.descriptionPlaceholder') || 'Describe your agency and its services'}
-          />
-        </FormGroup>
+            <FormGroup>
+              <Label htmlFor="agencyName"><FaBuilding /> {t('agency.register.formFields.agencyName')} *</Label>
+              <Input
+                type="text"
+                id="agencyName"
+                name="agencyName"
+                value={formData.agencyName}
+                onChange={handleInputChange}
+                required
+                placeholder={t('agency.register.formFields.agencyNamePlaceholder') || 'Enter your agency name'}
+              />
+            </FormGroup>
 
-        <FormGroup>
-          <Label htmlFor="firstName"><FaUser /> {t('agency.register.formFields.firstName') || 'First Name'} *</Label>
-          <Input
-            type="text"
-            id="firstName"
-            name="firstName"
-            value={formData.firstName}
-            onChange={handleInputChange}
-            required
-            placeholder={t('agency.register.formFields.firstNamePlaceholder') || 'Enter your first name'}
-          />
-        </FormGroup>
+            <FormGroup>
+              <Label htmlFor="firstName"><FaUser /> {t('agency.register.formFields.firstName') || 'First Name'} *</Label>
+              <Input
+                type="text"
+                id="firstName"
+                name="firstName"
+                value={formData.firstName}
+                onChange={handleInputChange}
+                required
+                placeholder={t('agency.register.formFields.firstNamePlaceholder') || 'Enter your first name'}
+              />
+            </FormGroup>
 
-        <FormGroup>
-          <Label htmlFor="lastName"><FaUser /> {t('agency.register.formFields.lastName') || 'Last Name'} *</Label>
-          <Input
-            type="text"
-            id="lastName"
-            name="lastName"
-            value={formData.lastName}
-            onChange={handleInputChange}
-            required
-            placeholder={t('agency.register.formFields.lastNamePlaceholder') || 'Enter your last name'}
-          />
-        </FormGroup>
+            <FormGroup>
+              <Label htmlFor="lastName"><FaUser /> {t('agency.register.formFields.lastName') || 'Last Name'} *</Label>
+              <Input
+                type="text"
+                id="lastName"
+                name="lastName"
+                value={formData.lastName}
+                onChange={handleInputChange}
+                required
+                placeholder={t('agency.register.formFields.lastNamePlaceholder') || 'Enter your last name'}
+              />
+            </FormGroup>
 
-        <FormGroup>
-          <Label htmlFor="dateOfBirth"><FaCalendarAlt /> {t('agency.register.formFields.dateOfBirth') || 'Date of Birth'} *</Label>
-          <Input
-            type="date"
-            id="dateOfBirth"
-            name="dateOfBirth"
-            value={formData.dateOfBirth}
-            onChange={handleInputChange}
-            required
-          />
-        </FormGroup>
+            <FormGroup>
+              <Label htmlFor="country"><FaGlobe /> {t('agency.register.formFields.country') || 'Country'} *</Label>
+              <SelectWrapper>
+                <CountrySelect
+                  id="country"
+                  name="country"
+                  value={formData.country}
+                  onChange={handleInputChange}
+                  required
+                >
+                  <option value="">{t('agency.register.formFields.countryPlaceholder') || 'Select your country'}</option>
+                  {countries.map(country => (
+                    <option key={country.value} value={country.value}>{country.label}</option>
+                  ))}
+                </CountrySelect>
+                <SelectIcon>
+                  <FaChevronDown />
+                </SelectIcon>
+              </SelectWrapper>
+            </FormGroup>
 
-        <FormGroup>
-          <Label htmlFor="country"><FaGlobe /> {t('agency.register.formFields.country') || 'Country'} *</Label>
-          <SelectWrapper>
-            <CountrySelect
-              id="country"
-              name="country"
-              value={formData.country}
-              onChange={handleInputChange}
-              required
-            >
-              <option value="">{t('agency.register.formFields.countryPlaceholder') || 'Select your country'}</option>
-              {countries.map(country => (
-                <option key={country.value} value={country.value}>{country.label}</option>
-              ))}
-            </CountrySelect>
-            <SelectIcon>
-              <FaChevronDown />
-            </SelectIcon>
-          </SelectWrapper>
-        </FormGroup>
+            <FormGroup>
+              <Label htmlFor="address"><FaMapMarkerAlt /> {t('agency.register.formFields.address') || 'Address'} *</Label>
+              <TextArea
+                id="address"
+                name="address"
+                value={formData.address}
+                onChange={handleInputChange}
+                required
+                placeholder={t('agency.register.formFields.addressPlaceholder') || 'Enter your address'}
+              />
+            </FormGroup>
 
-        <FormGroup>
-          <Label htmlFor="address"><FaMapMarkerAlt /> {t('agency.register.formFields.address') || 'Address'} *</Label>
-          <TextArea
-            id="address"
-            name="address"
-            value={formData.address}
-            onChange={handleInputChange}
-            required
-            placeholder={t('agency.register.formFields.addressPlaceholder') || 'Enter your address'}
-          />
-        </FormGroup>
+            <FormGroup>
+              <Label htmlFor="contactEmail"><FaEnvelope /> {t('agency.register.formFields.contactEmail')} *</Label>
+              <Input
+                type="email"
+                id="contactEmail"
+                name="contactEmail"
+                value={formData.contactEmail}
+                onChange={handleInputChange}
+                required
+                placeholder={t('agency.register.formFields.contactEmailPlaceholder') || 'Enter your contact email'}
+              />
+            </FormGroup>
 
-        <FormGroup>
-          <Label htmlFor="contactEmail"><FaEnvelope /> {t('agency.register.formFields.contactEmail')} *</Label>
-          <Input
-            type="email"
-            id="contactEmail"
-            name="contactEmail"
-            value={formData.contactEmail}
-            onChange={handleInputChange}
-            required
-            placeholder={t('agency.register.formFields.contactEmailPlaceholder') || 'Enter your contact email'}
-          />
-        </FormGroup>
+            <FormGroup>
+              <Label><FaIdCard /> {t('agency.register.formFields.identityDocument') || 'Identity Document'} *</Label>
+              <FileUploadContainer>
+                <FileInput 
+                  type="file" 
+                  id="identityDocument" 
+                  name="identityDocument"
+                  accept=".jpg,.jpeg,.png,.pdf"
+                  onChange={handleFileChange} 
+                />
+                <FileInputLabel htmlFor="identityDocument">
+                  <FaUpload /> {t('agency.register.formFields.uploadIdentity') || 'Upload Identity Document'}
+                </FileInputLabel>
+                
+                <DocumentPreviewContainer>
+                  {documentPreviews.map(preview => (
+                    <DocumentPreviewItem key={preview.id}>
+                      {preview.type.includes('pdf') ? (
+                        <PDFPlaceholder>
+                          <FaFileAlt />
+                          PDF
+                        </PDFPlaceholder>
+                      ) : (
+                        <img src={preview.preview} alt="Document preview" />
+                      )}
+                      <RemoveButton type="button" onClick={() => removeDocument(preview.id)}>
+                        <FaTrash /> 
+                      </RemoveButton>
+                    </DocumentPreviewItem>
+                  ))}
+                </DocumentPreviewContainer>
+              </FileUploadContainer>
+              <DocumentInstructions>
+                {t('agency.register.formFields.identityDocumentInstructions') || 'Please upload a clear image of your identity document (passport, ID card, driver\'s license)'}
+              </DocumentInstructions>
+              {documentError && <ErrorMessage><FaInfoCircle /> {documentError}</ErrorMessage>}
+            </FormGroup>
 
-        <FormGroup>
-          <Label><FaIdCard /> {t('agency.register.formFields.identityDocument') || 'Identity Document'} *</Label>
-          <FileUploadContainer>
-            <FileInput 
-              type="file" 
-              id="identityDocument" 
-              name="identityDocument"
-              accept=".jpg,.jpeg,.png,.pdf"
-              onChange={handleFileChange} 
-            />
-            <FileInputLabel htmlFor="identityDocument">
-              <FaUpload /> {t('agency.register.formFields.uploadIdentity') || 'Upload Identity Document'}
-            </FileInputLabel>
-            
-            <DocumentPreviewContainer>
-              {documentPreviews.map(preview => (
-                <DocumentPreviewItem key={preview.id}>
-                  {preview.type.includes('pdf') ? (
-                    <PDFPlaceholder>
-                      <FaFileAlt />
-                      PDF
-                    </PDFPlaceholder>
-                  ) : (
-                    <img src={preview.preview} alt="Document preview" />
-                  )}
-                  <RemoveButton onClick={() => removeDocument(preview.id)}>
-                    <FaTrash /> 
-                  </RemoveButton>
-                </DocumentPreviewItem>
-              ))}
-            </DocumentPreviewContainer>
-          </FileUploadContainer>
-          <DocumentInstructions>
-            {t('agency.register.formFields.identityDocumentInstructions') || 'Please upload a clear image of your identity document (passport, ID card, driver\'s license)'}
-          </DocumentInstructions>
-          {documentError && <ErrorMessage><FaInfoCircle /> {documentError}</ErrorMessage>}
-        </FormGroup>
+            <SubmitButton type="button" onClick={handleNextStep}>
+              {t('common.next', 'Next: Company Info')}
+            </SubmitButton>
+          </>
+        )}
 
-        <SubmitButton 
-          type="submit" 
-          disabled={isSubmitting}
-        >
-          {isSubmitting ? (
-            <>
-              <FaSpinner className="spinner" />
-              {t('agency.register.submissionStatus.submitting')}
-            </>
-          ) : (
-            t('agency.register.submissionStatus.idle')
-          )}
-        </SubmitButton>
+        {step === 2 && (
+          <>
+            <FormGroup>
+              <Label><FaImage /> {t('settings.agencyLogo', 'Agency Logo')} *</Label>
+              <FileUploadContainer>
+                <FileInput
+                  type="file"
+                  id="agencyLogo"
+                  accept=".jpg,.jpeg,.png,.gif,.svg"
+                  onChange={handleLogoChange}
+                />
+                <FileInputLabel htmlFor="agencyLogo">
+                  <FaUpload /> {t('settings.uploadLogo', 'Upload Company Logo')}
+                </FileInputLabel>
+                {logoPreview && (
+                  <DocumentPreviewContainer>
+                    <DocumentPreviewItem>
+                      <img src={logoPreview} alt="Logo preview" />
+                    </DocumentPreviewItem>
+                  </DocumentPreviewContainer>
+                )}
+              </FileUploadContainer>
+            </FormGroup>
+
+            <FormGroup>
+              <Label htmlFor="companyName"><FaBuilding /> {t('settings.companyName', 'Company Name')} *</Label>
+              <Input
+                type="text"
+                id="companyName"
+                name="companyName"
+                value={formData.companyName}
+                onChange={handleInputChange}
+                required
+                placeholder={t('settings.companyNamePlaceholder', 'Enter company name')}
+              />
+            </FormGroup>
+
+            <FormGroup>
+              <Label htmlFor="companyRegistrationNumber"><FaFileAlt /> {t('settings.companyRegistrationNumber', 'Registration Number')} *</Label>
+              <Input
+                type="text"
+                id="companyRegistrationNumber"
+                name="companyRegistrationNumber"
+                value={formData.companyRegistrationNumber}
+                onChange={handleInputChange}
+                required
+                placeholder={t('settings.companyRegistrationNumberPlaceholder', 'Enter registration number')}
+              />
+            </FormGroup>
+
+            <FormGroup>
+              <Label htmlFor="companyTaxId"><FaIdCard /> {t('settings.companyTaxId', 'Tax ID')} *</Label>
+              <Input
+                type="text"
+                id="companyTaxId"
+                name="companyTaxId"
+                value={formData.companyTaxId}
+                onChange={handleInputChange}
+                required
+                placeholder={t('settings.companyTaxIdPlaceholder', 'Enter tax ID')}
+              />
+            </FormGroup>
+
+            <FormGroup>
+              <Label htmlFor="companyAddress"><FaMapMarkerAlt /> {t('settings.companyAddress', 'Company Address')} *</Label>
+              <Input
+                type="text"
+                id="companyAddress"
+                name="companyAddress"
+                value={formData.companyAddress}
+                onChange={handleInputChange}
+                required
+                placeholder={t('settings.companyAddressPlaceholder', 'Enter company address')}
+              />
+            </FormGroup>
+
+            <FormGroup>
+              <Label htmlFor="companyCity"><FaMapMarkerAlt /> {t('settings.companyCity', 'Company City')} *</Label>
+              <Input
+                type="text"
+                id="companyCity"
+                name="companyCity"
+                value={formData.companyCity}
+                onChange={handleInputChange}
+                required
+                placeholder={t('settings.companyCityPlaceholder', 'Enter city')}
+              />
+            </FormGroup>
+
+            <FormGroup>
+              <Label htmlFor="companyPostalCode"><FaMapMarkerAlt /> {t('settings.companyPostalCode', 'Postal Code')} *</Label>
+              <Input
+                type="text"
+                id="companyPostalCode"
+                name="companyPostalCode"
+                value={formData.companyPostalCode}
+                onChange={handleInputChange}
+                required
+                placeholder={t('settings.companyPostalCodePlaceholder', 'Enter postal code')}
+              />
+            </FormGroup>
+
+            <FormGroup>
+              <Label htmlFor="companyCountry"><FaGlobe /> {t('settings.companyCountry', 'Company Country')} *</Label>
+              <SelectWrapper>
+                <CountrySelect
+                  id="companyCountry"
+                  name="companyCountry"
+                  value={formData.companyCountry}
+                  onChange={handleInputChange}
+                  required
+                >
+                  <option value="">{t('settings.selectCountry', 'Select country')}</option>
+                  {countries.map(country => (
+                    <option key={country.value} value={country.value}>{country.label}</option>
+                  ))}
+                </CountrySelect>
+                <SelectIcon>
+                  <FaChevronDown />
+                </SelectIcon>
+              </SelectWrapper>
+            </FormGroup>
+
+            <ButtonRow>
+              <SecondaryButton type="button" onClick={() => setStep(1)}>
+                {t('common.back', 'Back')}
+              </SecondaryButton>
+              <SubmitButton type="button" onClick={handleNextStep}>
+                {t('common.next', 'Next: Banking Info')}
+              </SubmitButton>
+            </ButtonRow>
+          </>
+        )}
+
+        {step === 3 && (
+          <>
+            <FormGroup>
+              <Label htmlFor="bankAccountName"><FaUser /> {t('settings.bankAccountName', 'Account Holder First Name')} *</Label>
+              <Input
+                type="text"
+                id="bankAccountName"
+                name="bankAccountName"
+                value={formData.bankAccountName}
+                onChange={handleInputChange}
+                required
+                placeholder={t('settings.bankAccountNamePlaceholder', 'Enter account holder first name')}
+              />
+            </FormGroup>
+
+            <FormGroup>
+              <Label htmlFor="bankAccountSurname"><FaUser /> {t('settings.bankAccountSurname', 'Account Holder Last Name')} *</Label>
+              <Input
+                type="text"
+                id="bankAccountSurname"
+                name="bankAccountSurname"
+                value={formData.bankAccountSurname}
+                onChange={handleInputChange}
+                required
+                placeholder={t('settings.bankAccountSurnamePlaceholder', 'Enter account holder last name')}
+              />
+            </FormGroup>
+
+            <FormGroup>
+              <Label htmlFor="bankingEmail"><FaEnvelope /> {t('settings.bankingEmail', 'Banking Email')} *</Label>
+              <Input
+                type="email"
+                id="bankingEmail"
+                name="bankingEmail"
+                value={formData.bankingEmail}
+                onChange={handleInputChange}
+                required
+                placeholder={t('settings.bankingEmailPlaceholder', 'Enter banking email')}
+              />
+            </FormGroup>
+
+            <FormGroup>
+              <Label htmlFor="bankingCountry"><FaGlobe /> {t('settings.bankingCountry', 'Banking Country')} *</Label>
+              <SelectWrapper>
+                <CountrySelect
+                  id="bankingCountry"
+                  name="bankingCountry"
+                  value={formData.bankingCountry}
+                  onChange={handleInputChange}
+                  required
+                >
+                  <option value="">{t('settings.selectCountry', 'Select country')}</option>
+                  {countries.map(country => (
+                    <option key={country.value} value={country.value}>{country.label}</option>
+                  ))}
+                </CountrySelect>
+                <SelectIcon>
+                  <FaChevronDown />
+                </SelectIcon>
+              </SelectWrapper>
+            </FormGroup>
+
+            <FormGroup>
+              <Label htmlFor="bankingCity"><FaMapMarkerAlt /> {t('settings.bankingCity', 'Banking City')} *</Label>
+              <Input
+                type="text"
+                id="bankingCity"
+                name="bankingCity"
+                value={formData.bankingCity}
+                onChange={handleInputChange}
+                required
+                placeholder={t('settings.bankingCityPlaceholder', 'Enter city')}
+              />
+            </FormGroup>
+
+            <FormGroup>
+              <Label htmlFor="bankName"><FaUniversity /> {t('settings.bankName', 'Bank Name')} *</Label>
+              <Input
+                type="text"
+                id="bankName"
+                name="bankName"
+                value={formData.bankName}
+                onChange={handleInputChange}
+                required
+                placeholder={t('settings.bankNamePlaceholder', 'Enter bank name')}
+              />
+            </FormGroup>
+
+            <FormGroup>
+              <Label htmlFor="accountId"><FaUniversity /> {t('settings.accountId', 'Account Number / IBAN')} *</Label>
+              <Input
+                type="text"
+                id="accountId"
+                name="accountId"
+                value={formData.accountId}
+                onChange={handleInputChange}
+                required
+                placeholder={t('settings.accountIdPlaceholder', 'Enter account number or IBAN')}
+              />
+            </FormGroup>
+
+            <FormGroup>
+              <Label htmlFor="phoneNumber"><FaInfoCircle /> {t('settings.phoneNumber', 'Phone Number')} *</Label>
+              <Input
+                type="tel"
+                id="phoneNumber"
+                name="phoneNumber"
+                value={formData.phoneNumber}
+                onChange={handleInputChange}
+                required
+                placeholder={t('settings.phoneNumberPlaceholder', 'Enter phone number')}
+              />
+            </FormGroup>
+
+            <ButtonRow>
+              <SecondaryButton type="button" onClick={() => setStep(2)} disabled={isSubmitting}>
+                {t('common.back', 'Back')}
+              </SecondaryButton>
+              <SubmitButton type="submit" disabled={isSubmitting}>
+                {isSubmitting ? (
+                  <>
+                    <FaSpinner className="spinner" />
+                    {t('agency.register.submissionStatus.submitting')}
+                  </>
+                ) : (
+                  t('agency.register.submissionStatus.idle')
+                )}
+              </SubmitButton>
+            </ButtonRow>
+          </>
+        )}
       </Form>
     </Container>
   );
@@ -677,6 +1103,66 @@ const RemoveButton = styled.button`
   &:hover {
     background-color: #e74c3c;
     transform: scale(1.1);
+  }
+`;
+
+const StepIndicator = styled.div`
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 1.5rem;
+  flex-wrap: wrap;
+`;
+
+const StepBadge = styled.div`
+  flex: 1;
+  min-width: 120px;
+  text-align: center;
+  padding: 0.55rem 0.75rem;
+  border-radius: 8px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: ${props => (props.$completed ? 'pointer' : 'default')};
+  background: ${props =>
+    props.$active
+      ? 'linear-gradient(135deg, #1a2a6c, #2a3a7c)'
+      : props.$completed
+      ? '#d4edda'
+      : '#f1f3f5'};
+  color: ${props =>
+    props.$active ? 'white' : props.$completed ? '#155724' : '#6c757d'};
+  transition: all 0.2s ease;
+`;
+
+const ButtonRow = styled.div`
+  display: flex;
+  gap: 0.75rem;
+  margin-top: 0.8rem;
+
+  > button {
+    flex: 1;
+    margin-top: 0;
+  }
+`;
+
+const SecondaryButton = styled.button`
+  padding: 0.8rem;
+  background: #e9ecef;
+  color: #1a2a6c;
+  border: none;
+  border-radius: 30px;
+  font-size: 0.95rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s ease;
+
+  &:hover:not(:disabled) {
+    background: #dee2e6;
+  }
+
+  &:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
   }
 `;
 

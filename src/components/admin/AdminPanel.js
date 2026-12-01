@@ -577,27 +577,22 @@ const AdminPanel = () => {
       
       // If not found, try the fallback approach with author ID
       if (!agent && authorId) {
-        // Reset query and search by user pointer
         const authorQuery = new Parse.Query('Agents');
-        authorQuery.equalTo('user', {
-          __type: 'Pointer',
-          className: '_User',
-          objectId: authorId
-        });
-        
+        authorQuery.equalTo('authorId', authorId);
         agent = await authorQuery.first();
       }
       
       setAgentDetails(agent);
 
-      // Now fetch payment method details
-      if (agent && authorId) {
+      // Always fetch payment method details if authorId is present
+      if (authorId) {
         const paymentMethodQuery = new Parse.Query('PayoutMethod');
         paymentMethodQuery.equalTo('user', {
           __type: 'Pointer',
           className: '_User',
           objectId: authorId
         });
+        paymentMethodQuery.descending('createdAt');
         
         const paymentMethod = await paymentMethodQuery.first();
         setPaymentMethodDetails(paymentMethod);
@@ -637,15 +632,15 @@ const AdminPanel = () => {
           label: t('common.yes'),
           onClick: async () => {
             try {
-              // Update application status to ACCEPTED
-              application.set(AgencyApplication.keys.STATUS, AgencyApplication.status.ACCEPTED);
+              // Single-step verification: approve & activate directly
+              application.set(AgencyApplication.keys.STATUS, AgencyApplication.status.ACTIVATED);
               await application.save();
               
               // Refresh the list
               fetchApplications();
               
               // Show success message
-              toast.success(t('admin.applications.approveSuccess'));
+              toast.success(t('admin.applications.activateAgencySuccess'));
 
             } catch (error) {
               console.error('Error approving application:', error);
@@ -675,42 +670,9 @@ const AdminPanel = () => {
           label: t('common.yes'),
           onClick: async () => {
             try {
-              // Update application status to ACTIVATED
+              // Update application status to ACTIVATED; backend afterSave handles Agent + role assignment
               application.set(AgencyApplication.keys.STATUS, AgencyApplication.status.ACTIVATED);
               await application.save();
-              
-              try {
-                // Update the associated agent status as well if possible
-                const applicationId = application.id;
-                const authorId = application.get(AgencyApplication.keys.AUTHOR_ID);
-                
-                // Try to find the agent by application ID first
-                const agentQuery = new Parse.Query('Agents');
-                agentQuery.equalTo('agencyApplicationId', applicationId);
-                let agent = await agentQuery.first();
-                
-                // If not found, try by author ID as fallback
-                if (!agent && authorId) {
-                  const authorQuery = new Parse.Query('Agents');
-                  authorQuery.equalTo('user', {
-                    __type: 'Pointer',
-                    className: '_User',
-                    objectId: authorId
-                  });
-                  agent = await authorQuery.first();
-                }
-                
-                if (agent) {
-                  // Set agent status to active
-                  agent.set('status', 'active'); 
-                  // Also ensure the application ID is set
-                  agent.set('agencyApplicationId', applicationId);
-                  await agent.save(null, { useMasterKey: true });
-                }
-              } catch (agentError) {
-                console.error('Error updating agent status:', agentError);
-                // Continue with the process even if agent update fails
-              }
               
               // Refresh the list
               fetchApplications();
@@ -909,10 +871,12 @@ const AdminPanel = () => {
               <InfoLabel>{t('admin.applications.agencyName')}</InfoLabel>
               <InfoValue>{selectedApplication.get(AgencyApplication.keys.AGENCY_NAME)}</InfoValue>
             </InfoRow>
-            <InfoRow>
-              <InfoLabel>{t('admin.applications.agencyDescription')}</InfoLabel>
-              <InfoValue>{selectedApplication.get(AgencyApplication.keys.AGENCY_DESCRIPTION)}</InfoValue>
-            </InfoRow>
+            {selectedApplication.get(AgencyApplication.keys.ADMIN_ID) && (
+              <InfoRow>
+                <InfoLabel>{t('admin.applications.assignedAdmin', 'Assigned Admin ID')}</InfoLabel>
+                <InfoValue>{selectedApplication.get(AgencyApplication.keys.ADMIN_ID)}</InfoValue>
+              </InfoRow>
+            )}
             <InfoRow>
               <InfoLabel>{t('admin.applications.contactEmail')}</InfoLabel>
               <InfoValue>{selectedApplication.get(AgencyApplication.keys.CONTACT_EMAIL)}</InfoValue>
@@ -921,12 +885,6 @@ const AdminPanel = () => {
               <InfoLabel>{t('admin.applications.fullName')}</InfoLabel>
               <InfoValue>
                 {selectedApplication.get(AgencyApplication.keys.FIRST_NAME)} {selectedApplication.get(AgencyApplication.keys.LAST_NAME)}
-              </InfoValue>
-            </InfoRow>
-            <InfoRow>
-              <InfoLabel>{t('admin.applications.dateOfBirth')}</InfoLabel>
-              <InfoValue>
-                {formatDate(selectedApplication.get(AgencyApplication.keys.DATE_OF_BIRTH))}
               </InfoValue>
             </InfoRow>
             <InfoRow>
@@ -971,27 +929,33 @@ const AdminPanel = () => {
               </InfoValue>
             </InfoRow>
 
-            {/* Show additional details if available */}
-            {agentDetails && (
-              <>
-                {loadingDetails ? (
-                  <div style={{ textAlign: 'center', padding: '20px' }}>
-                    <p>{t('common.loading')}</p>
-                  </div>
-                ) : (
+            {/* Show company & banking details from agentDetails or selectedApplication */}
+            {loadingDetails ? (
+              <div style={{ textAlign: 'center', padding: '20px' }}>
+                <p>{t('common.loading')}</p>
+              </div>
+            ) : (
+              (() => {
+                const companySource = agentDetails || selectedApplication;
+                const hasCompanyDetails = Boolean(
+                  companySource.get('companyName') ||
+                  companySource.get('companyRegistrationNumber') ||
+                  companySource.get('logo')
+                );
+                return (
                   <>
-                    {agentDetails && (
+                    {hasCompanyDetails && (
                       <>
                         <div style={{ margin: '20px 0 10px', borderBottom: '1px solid #eaeaea', paddingBottom: '10px' }}>
                           <h3 style={{ fontSize: '16px', margin: 0 }}>{t('admin.applications.companyDetails')}</h3>
                         </div>
                         
-                        {agentDetails.get('logo') && (
+                        {companySource.get('logo') && (
                           <InfoRow>
                             <InfoLabel>{t('admin.applications.companyLogo')}</InfoLabel>
                             <InfoValue>
                               <img 
-                                src={agentDetails.get('logo').url()} 
+                                src={companySource.get('logo').url()} 
                                 alt="Company Logo" 
                                 style={{ maxWidth: '150px', maxHeight: '150px', border: '1px solid #eaeaea', borderRadius: '4px' }} 
                               />
@@ -1001,66 +965,59 @@ const AdminPanel = () => {
                         
                         <InfoRow>
                           <InfoLabel>{t('admin.applications.companyName')}</InfoLabel>
-                          <InfoValue>{agentDetails.get('companyName') || '-'}</InfoValue>
+                          <InfoValue>{companySource.get('companyName') || '-'}</InfoValue>
                         </InfoRow>
                         
                         <InfoRow>
                           <InfoLabel>{t('admin.applications.companyRegistrationNumber')}</InfoLabel>
-                          <InfoValue>{agentDetails.get('companyRegistrationNumber') || '-'}</InfoValue>
+                          <InfoValue>{companySource.get('companyRegistrationNumber') || '-'}</InfoValue>
                         </InfoRow>
                         
                         <InfoRow>
                           <InfoLabel>{t('admin.applications.companyTaxId')}</InfoLabel>
-                          <InfoValue>{agentDetails.get('companyTaxId') || '-'}</InfoValue>
+                          <InfoValue>{companySource.get('companyTaxId') || '-'}</InfoValue>
                         </InfoRow>
                         
                         <InfoRow>
                           <InfoLabel>{t('admin.applications.companyAddress')}</InfoLabel>
-                          <InfoValue>{agentDetails.get('companyAddress') || '-'}</InfoValue>
+                          <InfoValue>{companySource.get('companyAddress') || '-'}</InfoValue>
                         </InfoRow>
                         
                         <InfoRow>
                           <InfoLabel>{t('admin.applications.companyLocation')}</InfoLabel>
                           <InfoValue>
-                            {agentDetails.get('companyCity') && agentDetails.get('companyPostalCode') && agentDetails.get('companyCountry') ? 
-                              `${agentDetails.get('companyCity')}, ${agentDetails.get('companyPostalCode')}, ${getCountryNameByCode(agentDetails.get('companyCountry'))}` : 
+                            {companySource.get('companyCity') && companySource.get('companyPostalCode') && companySource.get('companyCountry') ? 
+                              `${companySource.get('companyCity')}, ${companySource.get('companyPostalCode')}, ${getCountryNameByCode(companySource.get('companyCountry'))}` : 
                               '-'}
                           </InfoValue>
                         </InfoRow>
                         
-                        <InfoRow>
-                          <InfoLabel>{t('admin.applications.companyWebsite')}</InfoLabel>
-                          <InfoValue>
-                            {agentDetails.get('companyWebsite') ? 
+                        {agentDetails && agentDetails.get('companyWebsite') && (
+                          <InfoRow>
+                            <InfoLabel>{t('admin.applications.companyWebsite')}</InfoLabel>
+                            <InfoValue>
                               <a href={agentDetails.get('companyWebsite')} target="_blank" rel="noopener noreferrer">
                                 {agentDetails.get('companyWebsite')}
-                              </a> : 
-                              '-'}
-                          </InfoValue>
-                        </InfoRow>
-                        
-                        {agentDetails.get('description') && (
-                          <InfoRow>
-                            <InfoLabel>{t('admin.applications.description')}</InfoLabel>
-                            <InfoValue>{agentDetails.get('description')}</InfoValue>
+                              </a>
+                            </InfoValue>
                           </InfoRow>
                         )}
                         
-                        {agentDetails.get('rules') && (
+                        {agentDetails && agentDetails.get('rules') && (
                           <InfoRow>
                             <InfoLabel>{t('admin.applications.rules')}</InfoLabel>
                             <InfoValue style={{ whiteSpace: 'pre-wrap' }}>{agentDetails.get('rules')}</InfoValue>
                           </InfoRow>
                         )}
                         
-                        {agentDetails.get('commissions') && (
+                        {agentDetails && agentDetails.get('commissions') && (
                           <InfoRow>
                             <InfoLabel>{t('admin.applications.commissions')}</InfoLabel>
                             <InfoValue style={{ whiteSpace: 'pre-wrap' }}>{agentDetails.get('commissions')}</InfoValue>
                           </InfoRow>
                         )}
                         
-                        {agentDetails.get('support') && (
+                        {agentDetails && agentDetails.get('support') && (
                           <InfoRow>
                             <InfoLabel>{t('admin.applications.support')}</InfoLabel>
                             <InfoValue style={{ whiteSpace: 'pre-wrap' }}>{agentDetails.get('support')}</InfoValue>
@@ -1115,8 +1072,8 @@ const AdminPanel = () => {
                       </>
                     )}
                   </>
-                )}
-              </>
+                );
+              })()
             )}
           </ModalBody>
           <ModalFooter>

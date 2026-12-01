@@ -23,31 +23,45 @@ export const agencyService = {
     return query.first();
   },
   /**
-   * Submit agency registration form by creating a report
-   * @param {Object} params
-   * @param {Parse.User} params.user - Current user submitting the form
-   * @param {string} params.agencyName - Name of the agency
-   * @param {string} params.agencyDescription - Description of the agency
-   * @param {string} params.contactEmail - Contact email for the agency
-   * @param {string} params.paymentMethod - Payment method for the agency
-   * @param {Parse.File[]} params.docsFiles - Array of Parse.File documents
-   * @returns {Promise<Report>} The created report
+   * Fetch list of admins created by superadmin
+   * @returns {Promise<Array<{id: string, name: string, username: string, uid: number|null}>>}
+   */
+  async getAdmins() {
+    try {
+      const admins = await Parse.Cloud.run('get_admin_list');
+      return Array.isArray(admins) ? admins : [];
+    } catch (error) {
+      console.error('Error fetching admin list:', error);
+      throw error;
+    }
+  },
+
+  /**
+   * Submit complete agency registration form in a single step
    */
   async submitAgencyRegistration({
     user,
+    adminId,
     agencyName,
-    agencyDescription,
     contactEmail,
     firstName,
     lastName,
-    dateOfBirth,
     country,
     address,
-    paymentMethod,
-    docsFiles = []
+    paymentMethod = 'bank_transfer',
+    docsFiles = [],
+    logo = null,
+    companyName,
+    companyRegistrationNumber,
+    companyTaxId,
+    companyAddress,
+    companyCity,
+    companyPostalCode,
+    companyCountry,
+    paymentMethodData = null
   }) {
     // Validate inputs
-    if (!user || !agencyName || !agencyDescription || !contactEmail || !paymentMethod || !firstName || !lastName || !dateOfBirth || !country || !address || !docsFiles) {
+    if (!user || !adminId || !agencyName || !contactEmail || !firstName || !lastName || !country || !address || !docsFiles) {
       throw new Error('Missing required fields');
     }
 
@@ -55,16 +69,19 @@ export const agencyService = {
       throw new Error('Docs files must be an array of Parse.File');
     }
 
-    // Create the report
+    let payoutMethod = null;
+    if (paymentMethodData) {
+      payoutMethod = await this.savePaymentMethod(paymentMethodData, user);
+    }
+
+    // Create the application
     const agencyApplication = new AgencyApplication();
 
-    // Set agency details
+    // Set agency & personal details
     agencyApplication.setAgencyName(agencyName);
-    agencyApplication.setAgencyDescription(agencyDescription);
     agencyApplication.setContactEmail(contactEmail);
     agencyApplication.setFirstName(firstName);
     agencyApplication.setLastName(lastName);
-    agencyApplication.setDateOfBirth(dateOfBirth);
     agencyApplication.setCountry(country);
     agencyApplication.setAddress(address);
     agencyApplication.setPaymentMethod(paymentMethod);
@@ -72,15 +89,28 @@ export const agencyService = {
     agencyApplication.setUid(user.get(User.keys.UID));
     agencyApplication.setStatus(AgencyApplication.status.PENDING);
 
+    // Assign under selected admin
+    agencyApplication.set(AgencyApplication.keys.ADMIN, Parse.User.createWithoutData(adminId));
+    agencyApplication.set(AgencyApplication.keys.ADMIN_ID, adminId);
+
+    // Set company details
+    if (logo) agencyApplication.set(AgencyApplication.keys.LOGO, logo);
+    if (companyName) agencyApplication.set(AgencyApplication.keys.COMPANY_NAME, companyName);
+    if (companyRegistrationNumber) agencyApplication.set(AgencyApplication.keys.COMPANY_REGISTRATION_NUMBER, companyRegistrationNumber);
+    if (companyTaxId) agencyApplication.set(AgencyApplication.keys.COMPANY_TAX_ID, companyTaxId);
+    if (companyAddress) agencyApplication.set(AgencyApplication.keys.COMPANY_ADDRESS, companyAddress);
+    if (companyCity) agencyApplication.set(AgencyApplication.keys.COMPANY_CITY, companyCity);
+    if (companyPostalCode) agencyApplication.set(AgencyApplication.keys.COMPANY_POSTAL_CODE, companyPostalCode);
+    if (companyCountry) agencyApplication.set(AgencyApplication.keys.COMPANY_COUNTRY, companyCountry);
+    if (payoutMethod) agencyApplication.set(AgencyApplication.keys.PAYOUT_METHOD_ID, payoutMethod.id);
+
     // Set documents
     if (docsFiles.length > 0) {
       agencyApplication.setDocsFiles(docsFiles);
     }
 
-    // Save the report
     await agencyApplication.save();
 
-    // Return the report - AgencyApplication will be created server-side
     return agencyApplication;
   },
   /**
